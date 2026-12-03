@@ -213,11 +213,14 @@ export async function previewAuth({
   now = Date.now, softDeadlineMs = 11 * 60 * 1000, commentConcurrency = 4,
 }) {
   const startedAt = now();
+  const targetBranches = new Set((targetBranch ?? '').split(',').map(branch => branch.trim()));
+  if ([...targetBranches].some(branch => !/^[A-Za-z0-9._/-]+$/.test(branch))) throw new PreviewError('Invalid target branch');
+  const eligiblePr = pr => pr?.state === 'open' && pr.head?.repo?.full_name === repo && targetBranches.has(pr.base?.ref);
   if (eventName === 'workflow_run' && !decommission) {
     const prs = await resolveSignalPulls(repo, event, api);
     const outcomes = [];
     for (const pr of prs) {
-      const action = pr.state === 'open' && pr.base?.ref === targetBranch ? 'reopened' : 'closed';
+      const action = eligiblePr(pr) ? 'reopened' : 'closed';
       outcomes.push(await previewAuth({
         eventName: 'pull_request_target', event: { action, pull_request: pr }, repo, matrix, domain, targetBranch, api, alias, comments, runUrl,
         reportBuildOutcome: event.workflow_run.event === 'deployment_status',
@@ -271,13 +274,11 @@ export async function previewAuth({
     ...(pushNeeded.size ? { pushNeeded: [...pushNeeded] } : {}),
     ...(warnings.length ? { warnings } : {}),
   });
-  if (!targetBranch || !/^[A-Za-z0-9._/-]+$/.test(targetBranch)) throw new PreviewError('Invalid target branch');
   for (const { app } of ownedApps) previewHost(app, 1, domain);
   const pull = number => {
     if (!PR_NUMBER.test(String(number))) throw new PreviewError('Invalid pull request number');
     return api('github', `/repos/${repo}/pulls/${number}`);
   };
-  const eligiblePr = pr => pr?.state === 'open' && pr.head?.repo?.full_name === repo && pr.base?.ref === targetBranch;
   const currentHead = (pr, sha) => eligiblePr(pr) && pr.head?.sha === sha;
   const isProjectPreview = (deployment, app) => deployment?.projectId === app.project_id &&
     (deployment.target == null || deployment.target === 'preview') && !deployment.customEnvironment;
@@ -540,20 +541,22 @@ export async function previewAuth({
     const repair = [];
     if (sweep && !decommission) {
       const perPage = 100;
-      const listUrl = `/repos/${repo}/pulls?state=open&base=${encodeURIComponent(targetBranch)}&sort=created&direction=asc&per_page=${perPage}`;
-      for (let page = 1; ; page++) {
-        const prs = await attempt('GitHub', 'list open pull requests', async () => {
-          const listed = await api('github', `${listUrl}&page=${page}`);
-          if (!Array.isArray(listed)) throw new PreviewError('GitHub returned an invalid pull request list');
-          return listed;
-        });
-        if (!prs?.length) break;
-        for (const pr of prs) {
-          if (!eligiblePr(pr) || !SHA.test(pr.head?.sha ?? '') || !PR_NUMBER.test(String(pr.number))) continue;
-          openPrs.push(pr);
-          openNumbers.add(String(pr.number));
+      for (const branch of targetBranches) {
+        const listUrl = `/repos/${repo}/pulls?state=open&base=${encodeURIComponent(branch)}&sort=created&direction=asc&per_page=${perPage}`;
+        for (let page = 1; ; page++) {
+          const prs = await attempt('GitHub', 'list open pull requests', async () => {
+            const listed = await api('github', `${listUrl}&page=${page}`);
+            if (!Array.isArray(listed)) throw new PreviewError('GitHub returned an invalid pull request list');
+            return listed;
+          });
+          if (!prs?.length) break;
+          for (const pr of prs) {
+            if (!eligiblePr(pr) || !SHA.test(pr.head?.sha ?? '') || !PR_NUMBER.test(String(pr.number))) continue;
+            openPrs.push(pr);
+            openNumbers.add(String(pr.number));
+          }
+          if (prs.length < perPage) break;
         }
-        if (prs.length < perPage) break;
       }
     }
     // Clean every owned Vercel project before trying Account, even when the matrix has drifted.

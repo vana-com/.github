@@ -645,6 +645,32 @@ test('daily sweep publishes a verified build whose deployment event left no arti
   assert.equal(f.state.aliases.size, 1);
 });
 
+test('configured main and dev PRs publish on a deployment signal and recover during a sweep', async () => {
+  const targetBranch = 'main,dev';
+  for (const branch of ['main', 'dev']) {
+    const pr = { ...basePr, base: { ref: branch } };
+    const onSignal = fixture({ apps: [web], pr });
+    assert.equal((await onSignal.run({ ...signal({ event: 'deployment_status' }), targetBranch })).state, 'published');
+    assert.equal(onSignal.state.aliases.get(host('web')).deploymentId, 'dpl_web');
+    assert.deepEqual(onSignal.state.clientUris.get('web-dev'), [webUri]);
+
+    const listed = [];
+    const onSweep = fixture({
+      apps: [web], pr,
+      intercept: ({ url }) => {
+        if (url.searchParams.get('state') !== 'open') return;
+        const base = url.searchParams.get('base');
+        listed.push(base);
+        return json(base === branch ? [pr] : []);
+      },
+    });
+    assert.equal((await onSweep.run({ ...sweep, targetBranch })).state, 'cleanup-checked');
+    assert.deepEqual(listed, ['main', 'dev']);
+    assert.equal(onSweep.state.aliases.get(host('web')).deploymentId, 'dpl_web');
+    assert.deepEqual(onSweep.state.clientUris.get('web-dev'), [webUri]);
+  }
+});
+
 test('daily sweep repairs an Account outage before the first alias or callback', async () => {
   let accountDown = true;
   const f = fixture({
