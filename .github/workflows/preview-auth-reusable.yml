@@ -9,6 +9,7 @@ on:
         default: vana.boo
         type: string
       target_branch:
+        description: Pull request base branches, separated by commas when there is more than one
         required: true
         type: string
       decommission:
@@ -28,7 +29,7 @@ permissions:
   pull-requests: read
   deployments: read
 env:
-  TRUSTED_PREVIEW_AUTH_REF: 59d3c0cbaf91b865d4b6ae9611ded17e9f469536
+  TRUSTED_PREVIEW_AUTH_REF: 30b03bb1c91c9af5a27a819ecffaf864c9872581
 jobs:
   admission:
     if: >-
